@@ -70,6 +70,19 @@ const cases: Case[] = [
   ['noteArchive', () => api.noteArchive({ id: 7 }), 'note_archive', { id: 7 }],
   ['noteTrash', () => api.noteTrash({ id: 7 }), 'note_trash', { id: 7 }],
   ['settingsInfo', () => api.settingsInfo(), 'settings_info', undefined],
+  ['summarySettings', () => api.summarySettings(), 'summary_settings', undefined],
+  [
+    'setSummarySettings',
+    () =>
+      api.setSummarySettings({
+        provider: 'openai',
+        model: 'gpt-4o',
+        base_url: 'https://api.openai.com/v1',
+        api_key: 'sk',
+      }),
+    'set_summary_settings',
+    { provider: 'openai', model: 'gpt-4o', base_url: 'https://api.openai.com/v1', api_key: 'sk' },
+  ],
   ['updateStatus', () => api.updateStatus(), 'update_status', undefined],
   ['updateCheck', () => api.updateCheck(), 'update_check', undefined],
   ['updateInstall', () => api.updateInstall(), 'update_install', undefined],
@@ -96,7 +109,7 @@ describe('api', () => {
     const commands = new Set(cases.map(([name]) => name.split(' ')[0]));
     const exported = Object.keys(api).filter((name) => name !== 'recordingUrl');
     expect([...commands].sort()).toEqual(exported.sort());
-    expect(commands.size).toBe(36);
+    expect(commands.size).toBe(38);
   });
 
   it('builds the recording URL the player loads, without invoking anything', () => {

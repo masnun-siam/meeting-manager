@@ -5,6 +5,7 @@ use anyhow::{Context, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::join::part_number;
+use crate::provider::SummaryConfig;
 
 /// `~/.config/meeting-manager/config.toml`. Paths are absolute because Chrome
 /// launches the host with a bare `PATH`. Holds no secrets: the key is in the Keychain.
@@ -15,12 +16,17 @@ pub struct Config {
     #[serde(default = "default_vault_folder")]
     pub vault_folder: String,
     pub ffmpeg_path: PathBuf,
+    /// Empty when `install` found no `claude`; only the Claude summary provider needs it.
+    #[serde(default)]
     pub claude_path: PathBuf,
     pub extension_id: String,
     /// Absolute path of the `meeting` binary the desktop app spawns. Written by `install`
     /// only in a `FEATURE_DESKTOP_APP` build; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting_path: Option<PathBuf>,
+    /// What writes the summary; absent means Claude Code. A table, so it stays last.
+    #[serde(default, skip_serializing_if = "SummaryConfig::is_default")]
+    pub summary: SummaryConfig,
 }
 
 fn default_vault_folder() -> String {
@@ -203,6 +209,7 @@ mod tests {
             claude_path: "/Users/a/.local/bin/claude".into(),
             extension_id: "obbaikcmcdooakogedoiiflflbbhpgdh".into(),
             meeting_path: None,
+            summary: Default::default(),
         }
     }
 

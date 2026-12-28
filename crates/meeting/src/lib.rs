@@ -24,6 +24,8 @@ pub mod native;
 pub mod notify;
 pub mod pipeline;
 pub mod plan;
+pub mod provider;
+mod runners;
 pub mod secret;
 pub mod spawn;
 pub mod store;

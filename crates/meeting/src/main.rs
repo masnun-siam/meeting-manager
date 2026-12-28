@@ -13,6 +13,7 @@ use meeting::deepgram::Deepgram;
 use meeting::jobs::JobStore;
 use meeting::notify::{self, Outcome};
 use meeting::pipeline::{Ending, Pipeline};
+use meeting::provider::{self, Provider};
 use meeting::{doctor, import, install, logging, native, secret, store};
 
 /// Turns meeting recordings into transcripts and Obsidian notes.
@@ -67,6 +68,23 @@ enum ConfigCommand {
     SetKey,
     /// Store the secret iCal address of your calendar in the Keychain.
     SetCalendar,
+    /// Choose what writes the summary: Claude Code, another CLI or a server.
+    #[command(name = "set-provider")]
+    Provider {
+        #[arg(value_enum)]
+        provider: Provider,
+        /// Model name; needed for openai, otherwise the provider's default.
+        #[arg(long)]
+        model: Option<String>,
+        /// Address of an OpenAI-compatible server, e.g. https://api.openai.com/v1.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Absolute path of the qwen, opencode or hermes program.
+        #[arg(long)]
+        command: Option<PathBuf>,
+    },
+    /// Store the API key of the chosen openai server in the Keychain.
+    SetSummaryKey,
 }
 
 fn flag_gate(value: Option<&str>) -> bool {
@@ -161,6 +179,19 @@ fn install_next(has_key: bool, context: bool) -> String {
     next
 }
 
+/// What `meeting config set-provider` prints last.
+fn provider_next(provider: Provider) -> String {
+    let key = if provider == Provider::Openai {
+        "If the server needs an API key, run `meeting config set-summary-key`.\n"
+    } else {
+        ""
+    };
+    format!(
+        "Summaries are now written by {}.\n{key}Next: run `meeting doctor`.\n",
+        provider.name()
+    )
+}
+
 fn run(command: Command, context: bool, continuing: bool) -> anyhow::Result<()> {
     if let Command::Config {
         command: ConfigCommand::SetCalendar,
@@ -186,6 +217,40 @@ fn run(command: Command, context: bool, continuing: bool) -> anyhow::Result<()> 
         println!("Deepgram key saved to the Keychain");
         return Ok(());
     }
+    if let Command::Config {
+        command:
+            ConfigCommand::Provider {
+                provider,
+                model,
+                base_url,
+                command,
+            },
+    } = command
+    {
+        tracing::info!("meeting config set-provider {}", provider.name());
+        let home = config::home()?;
+        let path_var = std::env::var_os("PATH").unwrap_or_default();
+        let chosen = provider::choose(provider, model, base_url, command, &path_var, &home)?;
+        provider::set_provider(&Config::path()?, chosen, &path_var, &home)?;
+        print!("{}", provider_next(provider));
+        return Ok(());
+    }
+    if let Command::Config {
+        command: ConfigCommand::SetSummaryKey,
+    } = command
+    {
+        tracing::info!("meeting config set-summary-key");
+        let summary = Config::load()?.summary;
+        if summary.provider != Provider::Openai {
+            bail!("only the openai provider takes a key; run `meeting config set-provider openai`");
+        }
+        let origin = summary.server()?.0.origin().to_string();
+        return secret::set_summary_key(
+            &secret::read_hidden(&format!("API key for {origin} (empty removes it): "))?,
+            &secret::summary_entry(&origin)?,
+            &mut io::stdout(),
+        );
+    }
     if let Command::NativeHost { origin } = &command {
         tracing::info!("meeting native-host");
         let host = native::Host {
@@ -196,6 +261,7 @@ fn run(command: Command, context: bool, continuing: bool) -> anyhow::Result<()> 
             open: native::open_with_system,
             trash: native::trash_with_system,
             key: secret::deepgram_key,
+            summary_key: secret::summary_key,
             manifest: doctor::manifest_path(&config::home()?),
             store_path: store::default_path(&config::home()?),
             exe: std::env::current_exe()?,
@@ -269,6 +335,7 @@ fn run(command: Command, context: bool, continuing: bool) -> anyhow::Result<()> 
         let checks = doctor::checks(&doctor::Env {
             config: &config,
             key: secret::deepgram_key,
+            summary_key: secret::summary_key,
             manifest: doctor::manifest_path(&config::home()?),
             exe: std::env::current_exe()?,
             context,
@@ -299,6 +366,12 @@ fn run(command: Command, context: bool, continuing: bool) -> anyhow::Result<()> 
         Command::Config {
             command: ConfigCommand::SetCalendar,
         } => "config set-calendar",
+        Command::Config {
+            command: ConfigCommand::Provider { .. },
+        } => "config set-provider",
+        Command::Config {
+            command: ConfigCommand::SetSummaryKey,
+        } => "config set-summary-key",
         Command::Doctor => "doctor",
         Command::NativeHost { .. } => "native-host",
     };
@@ -322,7 +395,8 @@ fn process(
             dir: JobStore::default_dir()?,
         },
         key: secret::deepgram_key,
-        claude_timeout: Duration::from_secs(15 * 60),
+        summary_key: secret::summary_key,
+        summary_timeout: Duration::from_secs(15 * 60),
         context: context_enabled(),
         desktop: desktop_enabled(),
         store_path: store::default_path(&config::home()?),
@@ -417,6 +491,31 @@ mod tests {
         let off = parse(false, false, args.to_vec()).unwrap();
         let e = run(off.command, false, false).unwrap_err();
         assert_eq!(e.to_string(), "unrecognized subcommand 'set-calendar'");
+    }
+
+    #[test]
+    fn set_provider_takes_a_known_provider_and_never_a_key() {
+        let parsed = |args: &[&str]| {
+            let all = ["meeting", "config", "set-provider"].iter().chain(args);
+            parse(false, false, all.map(OsString::from).collect())
+        };
+        for name in ["claude", "openai", "qwen", "opencode", "hermes"] {
+            assert!(parsed(&[name]).is_ok(), "{name}");
+            assert!(provider_next(parsed_provider(parsed(&[name]))).contains(name));
+        }
+        assert!(parsed(&["gemini"]).is_err());
+        assert!(parsed(&["openai", "--api-key", "k"]).is_err());
+        assert!(provider_next(Provider::Openai).contains("set-summary-key"));
+        assert!(!provider_next(Provider::Qwen).contains("set-summary-key"));
+    }
+
+    fn parsed_provider(cli: Result<Cli, clap::Error>) -> Provider {
+        match cli.unwrap().command {
+            Command::Config {
+                command: ConfigCommand::Provider { provider, .. },
+            } => provider,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

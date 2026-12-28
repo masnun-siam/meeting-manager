@@ -4,6 +4,7 @@ import { HealthSection } from './HealthSection';
 import { RecordingSection } from './RecordingSection';
 import { RescanSection } from './RescanSection';
 import styles from './Settings.module.css';
+import { SummarySection } from './SummarySection';
 import { UpdatesSection } from './UpdatesSection';
 import { useSettingsInfo } from './useSettingsInfo';
 
@@ -19,6 +20,7 @@ export function Settings() {
     <section className={styles.settings}>
       <h2>Settings</h2>
       <RecordingSection />
+      <SummarySection />
       <CalendarsSection />
       <UpdatesSection />
       <RescanSection storeProblem={store?.ok === false ? store.message : null} onFinished={reload} />

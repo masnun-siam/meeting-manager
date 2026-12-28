@@ -22,6 +22,44 @@ pub fn calendar_entry() -> anyhow::Result<Entry> {
     entry_for("calendar-ics")
 }
 
+/// The Keychain item holding the API key for the summary server at `origin`
+/// (`BaseUrl::origin`), so a key never reaches another server than the one it was entered for.
+pub fn summary_entry(origin: &str) -> anyhow::Result<Entry> {
+    entry_for(&format!("summary {origin}"))
+}
+
+/// The API key stored for the summary server at `origin`, if any. Never log or print it.
+pub fn summary_key(origin: &str) -> anyhow::Result<Option<String>> {
+    address_from(&summary_entry(origin)?)
+}
+
+/// `meeting config set-summary-key`: an empty answer removes the stored key; local servers
+/// need none.
+pub fn set_summary_key(answer: &str, entry: &Entry, out: &mut impl Write) -> anyhow::Result<()> {
+    let answer = answer.trim();
+    // It becomes an HTTP header, and the header error could repeat it.
+    if !answer.chars().all(|c| c.is_ascii_graphic()) {
+        bail!("the API key holds a space or another character a key cannot have");
+    }
+    if answer.is_empty() {
+        return remove(entry, out);
+    }
+    set_key_in(entry, answer)?;
+    writeln!(out, "Summary API key saved to the Keychain")?;
+    Ok(())
+}
+
+/// Deletes the stored item and says whether there was one.
+fn remove(entry: &Entry, out: &mut impl Write) -> anyhow::Result<()> {
+    let message = match entry.delete_credential() {
+        Ok(()) => "Removed.",
+        Err(keyring::Error::NoEntry) => "Nothing stored.",
+        Err(e) => bail!("cannot write the Keychain: {e}"),
+    };
+    writeln!(out, "{message}")?;
+    Ok(())
+}
+
 /// The Deepgram key from the Keychain. Never log or print the returned value.
 pub fn deepgram_key() -> anyhow::Result<String> {
     key_from(&entry()?)
@@ -75,13 +113,7 @@ pub fn set_calendar(
 ) -> anyhow::Result<()> {
     let answer = answer.trim();
     if answer.is_empty() {
-        let message = match entry.delete_credential() {
-            Ok(()) => "Removed.",
-            Err(keyring::Error::NoEntry) => "Nothing stored.",
-            Err(e) => bail!("cannot write the Keychain: {e}"),
-        };
-        writeln!(out, "{message}")?;
-        return Ok(());
+        return remove(entry, out);
     }
     let address = https_ics(answer)?;
     let text = fetch(&address).map_err(|kind| anyhow!("could not fetch: {kind}"))?;
@@ -325,6 +357,26 @@ mod tests {
         entry.set_password(&address("a.ics")).unwrap();
         assert_eq!(run("\n", &entry, unreachable_fetch).0, "Removed.\n");
         assert_eq!(address_from(&entry).unwrap(), None);
+    }
+
+    #[test]
+    fn a_summary_key_is_stored_trimmed_removed_and_never_printed() {
+        let entry = calendar_mock();
+        let run = |answer: &str| {
+            let mut out = Vec::new();
+            let r = set_summary_key(answer, &entry, &mut out).map_err(|e| format!("{e:#}"));
+            (r, String::from_utf8(out).unwrap())
+        };
+        let (r, out) = run(&format!(" {SENTINEL}\n"));
+        r.unwrap();
+        assert!(!out.contains(SENTINEL));
+        assert_eq!(address_from(&entry).unwrap().as_deref(), Some(SENTINEL));
+        let e = run(&format!("{SENTINEL} two")).0.unwrap_err();
+        assert!(!e.contains(SENTINEL), "{e}");
+        assert_eq!(address_from(&entry).unwrap().as_deref(), Some(SENTINEL));
+        assert_eq!(run("\n").1, "Removed.\n");
+        assert_eq!(run("\n").1, "Nothing stored.\n");
+        assert_eq!(summary_key("https://a.com:443").unwrap(), None);
     }
 
     #[test]

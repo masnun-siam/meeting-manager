@@ -1,13 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::calendar_fetch::FetchError;
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::ical;
+use crate::provider::{self, Provider};
+use crate::runners;
 use crate::spawn;
+
+/// How long the summary server may take to answer; the desktop app gives all checks 10 s.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const HOST_NAME: &str = "com.meeting_manager.host";
 
@@ -22,6 +28,8 @@ pub struct Check {
 pub struct Env<'a> {
     pub config: &'a Result<Config, String>,
     pub key: fn() -> anyhow::Result<String>,
+    /// The API key stored for a summary server's origin.
+    pub summary_key: fn(&str) -> anyhow::Result<Option<String>>,
     pub manifest: PathBuf,
     pub exe: PathBuf,
     /// Whether `FEATURE_MEETING_CONTEXT` was set at build time; off leaves out `calendar`.
@@ -103,18 +111,9 @@ pub fn checks(env: &Env) -> Vec<Check> {
                     c.ffmpeg_path.is_file(),
                     "Install ffmpeg (`brew install ffmpeg`), then run `meeting install`",
                 ),
-                check(
-                    "claude",
-                    c.claude_path.is_file(),
-                    "Install Claude Code, then run `meeting install`",
-                ),
-                check(
-                    "claude_login",
-                    claude_logged_in(&c.claude_path),
-                    "Run `claude auth login`",
-                ),
-                check("native_host", manifest_matches(env, c), INSTALL),
             ];
+            rest.extend(summary(env, c));
+            rest.push(check("native_host", manifest_matches(env, c), INSTALL));
             if env.desktop {
                 let ok = c
                     .meeting_path
@@ -141,6 +140,49 @@ pub fn checks(env: &Env) -> Vec<Check> {
         all.push(calendar(env));
     }
     all
+}
+
+/// The checks of what writes the summary: only the chosen provider's.
+fn summary(env: &Env, config: &Config) -> Vec<Check> {
+    let summary = &config.summary;
+    match summary.provider {
+        Provider::Claude => vec![
+            check(
+                "claude",
+                config.claude_path.is_file(),
+                "Install Claude Code, then run `meeting install`",
+            ),
+            check(
+                "claude_login",
+                claude_logged_in(&config.claude_path),
+                "Run `claude auth login`",
+            ),
+        ],
+        Provider::Openai => {
+            let fix = runners::probe(summary, env.summary_key, SERVER_TIMEOUT).err();
+            vec![check(
+                "summary_server",
+                fix.is_none(),
+                &fix.unwrap_or_default(),
+            )]
+        }
+        Provider::Qwen | Provider::Opencode | Provider::Hermes => {
+            let runs = summary.command().is_ok_and(|command| {
+                config::home().is_ok_and(|home| {
+                    provider::command_runs(command, &home, provider::VERSION_TIMEOUT)
+                })
+            });
+            let name = summary.provider.name();
+            vec![check(
+                "summary_tool",
+                runs,
+                &format!(
+                    "Install {}, then run `meeting config set-provider {name}`",
+                    summary.provider.label()
+                ),
+            )]
+        }
+    }
 }
 
 /// Passes when no address is stored or the stored one fetches and parses. The fix names the
@@ -204,6 +246,7 @@ mod tests {
             claude_path: dir.join("claude"),
             extension_id: "ext".into(),
             meeting_path: None,
+            summary: Default::default(),
         };
         fs::create_dir_all(&config.vault_dir).unwrap();
         fs::write(&config.ffmpeg_path, "").unwrap();
@@ -227,6 +270,7 @@ mod tests {
             exe: exe.into(),
             context: false,
             desktop: false,
+            summary_key: |_| Ok(None),
             calendar: no_calendar,
             fetch: no_fetch,
         })
@@ -286,6 +330,7 @@ mod tests {
         checks(&Env {
             config,
             key: key_ok,
+            summary_key: |_| Ok(None),
             manifest: nowhere.into(),
             exe: nowhere.into(),
             context: true,
@@ -319,6 +364,7 @@ mod tests {
             exe,
             context: true,
             desktop: false,
+            summary_key: |_| Ok(None),
             calendar: stored,
             fetch: feed,
         });
@@ -379,6 +425,7 @@ mod tests {
             exe,
             context: true,
             desktop: false,
+            summary_key: |_| Ok(None),
             calendar: stored,
             fetch: offline,
         });
@@ -486,6 +533,7 @@ mod tests {
             exe,
             context,
             desktop: true,
+            summary_key: |_| Ok(None),
             calendar: no_calendar,
             fetch: no_fetch,
         })
@@ -580,6 +628,7 @@ mod tests {
             exe: nowhere.into(),
             context: false,
             desktop: true,
+            summary_key: |_| Ok(None),
             calendar: no_calendar,
             fetch: no_fetch,
         });
@@ -588,6 +637,52 @@ mod tests {
         assert_eq!(failed.len(), 7);
         assert_eq!(failed[6], fx("meeting_path", "Run `meeting install`"));
         assert!(failed.iter().all(|f| f.1 == "Run `meeting install`"));
+    }
+
+    #[test]
+    fn another_provider_replaces_the_claude_checks() {
+        let dir = temp("provider");
+        let (config, manifest, exe) = setup(&dir);
+        let mut c = config.unwrap();
+        fs::remove_file(&c.claude_path).unwrap();
+        let tool = dir.join("qwen");
+        script(&tool, "exit 0");
+        c.summary = provider::SummaryConfig {
+            provider: Provider::Qwen,
+            command: Some(tool.clone()),
+            ..Default::default()
+        };
+        let summary = |c: &Config| {
+            let checks = run(&Ok(c.clone()), key_ok, &manifest, &exe);
+            let names: Vec<_> = checks.iter().map(|c| c.name).collect();
+            assert!(!names.contains(&"claude") && !names.contains(&"claude_login"));
+            assert_eq!(names.last(), Some(&"native_host"));
+            let check = checks
+                .into_iter()
+                .find(|c| c.name.starts_with("summary_"))
+                .unwrap();
+            (check.name, check.ok, check.fix)
+        };
+        assert_eq!(summary(&c), ("summary_tool", true, String::new()));
+        fs::remove_file(&tool).unwrap();
+        assert_eq!(
+            summary(&c),
+            (
+                "summary_tool",
+                false,
+                "Install Qwen Code, then run `meeting config set-provider qwen`".into()
+            )
+        );
+
+        c.summary = provider::SummaryConfig {
+            provider: Provider::Openai,
+            model: Some("m".into()),
+            base_url: Some("http://127.0.0.1:1/v1".into()),
+            command: None,
+        };
+        let (name, ok, fix) = summary(&c);
+        assert_eq!((name, ok), ("summary_server", false));
+        assert!(fix.starts_with("Start the server at"), "{fix}");
     }
 
     #[test]

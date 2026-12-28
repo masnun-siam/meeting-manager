@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Api } from '../api.mock';
@@ -62,6 +62,7 @@ describe('Settings', () => {
 
     expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
       'Recording',
+      'Summary',
       'Calendars',
       'Updates',
       'Meetings',
@@ -70,6 +71,13 @@ describe('Settings', () => {
     ]);
     await user.tab();
     expect(screen.getByRole('checkbox', { name: 'Show floating indicator while recording' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Written by' })).toBeEnabled());
+    await user.tab();
+    expect(screen.getByRole('combobox', { name: 'Written by' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('textbox', { name: 'Model' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole('checkbox', { name: /Work/ })).toHaveFocus();
     await user.tab();

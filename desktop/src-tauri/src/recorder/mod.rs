@@ -1436,6 +1436,7 @@ pub(crate) mod tests {
             claude_path: "/usr/local/bin/claude".into(),
             extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
             meeting_path: Some(tool(&env.home)),
+            summary: Default::default(),
         }
         .save_to(&env.config_path())
         .unwrap();
