@@ -75,6 +75,7 @@ mod tests {
             claude_path: "/usr/local/bin/claude".into(),
             extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
             meeting_path: None,
+            summary: Default::default(),
         };
         config.save_to(&env.config_path()).unwrap();
     }

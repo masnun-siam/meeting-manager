@@ -18,8 +18,9 @@ use crate::jobs::{Job, JobStore, Stage, new_job_id, now_utc, write_atomic};
 use crate::lock::{self, Lock};
 use crate::meta::{Meta, Run, Speaker, recorded_at_for};
 use crate::store::{self, EventLink, Row, RunResult, RunStart, Source, Status, Store};
+use crate::summarise::Summariser;
 use crate::vault::{self, CalendarOutcome, Note};
-use crate::{context, extract, ical, join, plan, summarise, summary_md, transcript};
+use crate::{context, extract, ical, join, plan, summary_md, transcript};
 
 const NO_SPEECH: &str = "No speech detected";
 
@@ -29,7 +30,9 @@ pub struct Pipeline {
     pub jobs: JobStore,
     /// Called only when Deepgram is, so a resume never needs the Keychain.
     pub key: fn() -> anyhow::Result<String>,
-    pub claude_timeout: Duration,
+    /// The API key for a summary server's origin; called only for the `openai` provider.
+    pub summary_key: fn(&str) -> anyhow::Result<Option<String>>,
+    pub summary_timeout: Duration,
     /// `FEATURE_MEETING_CONTEXT`: off, `context.json` and the calendar are never read.
     pub context: bool,
     /// `FEATURE_DESKTOP_APP`: off, no store is touched.
@@ -481,12 +484,12 @@ impl Pipeline {
     ) -> anyhow::Result<String> {
         st.enter(Stage::Summarising)?;
         let extra = self.context_extra(ctx, st.meta());
-        let summary = summarise::summarise(
-            &self.config.claude_path,
-            text,
-            extra.block.as_deref(),
-            self.claude_timeout,
-        )?;
+        let summary = Summariser {
+            config: &self.config,
+            key: self.summary_key,
+            timeout: self.summary_timeout,
+        }
+        .summarise(text, extra.block.as_deref())?;
 
         st.enter(Stage::Writing)?;
         let body = summary_md::render(&summary);
@@ -827,6 +830,7 @@ mod tests {
                 claude_path: claude,
                 extension_id: "x".into(),
                 meeting_path: None,
+                summary: Default::default(),
             },
             deepgram: Deepgram {
                 base_url,
@@ -836,7 +840,8 @@ mod tests {
                 dir: root.join("jobs"),
             },
             key: || Ok("test-key".into()),
-            claude_timeout: Duration::from_secs(10),
+            summary_key: |_| Ok(None),
+            summary_timeout: Duration::from_secs(10),
             context: false,
             desktop: false,
             store_path: root.join("store/notes.sqlite"),

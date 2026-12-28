@@ -99,6 +99,8 @@ macro_rules! handler {
             admin::note_archive,
             admin::note_trash,
             admin::settings_info,
+            admin::summary_settings,
+            admin::set_summary_settings,
             updater::update_status,
             updater::update_check,
             updater::update_install,
@@ -264,7 +266,7 @@ mod tests {
     use super::*;
 
     /// Every command of the PRD's API table.
-    const COMMANDS: [&str; 35] = [
+    const COMMANDS: [&str; 37] = [
         "recorder_status",
         "recorder_start",
         "recorder_pause",
@@ -292,6 +294,8 @@ mod tests {
         "note_archive",
         "note_trash",
         "settings_info",
+        "summary_settings",
+        "set_summary_settings",
         "update_status",
         "update_check",
         "update_install",
@@ -487,6 +491,7 @@ mod tests {
             claude_path: "/usr/local/bin/claude".into(),
             extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
             meeting_path: None,
+            summary: Default::default(),
         }
         .save_to(&app.state::<App>().env.config_path())
         .unwrap();

@@ -1,6 +1,6 @@
 # Meeting Manager
 
-Chrome MV3 extension (`extension/`, React 19 + Vite/CRXJS, strict TS) records a meeting tab plus mic; the Rust CLI and native-messaging host `meeting` (`crates/meeting/`) transcribes with Deepgram, summarises with `claude -p` and writes an Obsidian note. The desktop app (`desktop/`, Tauri 2: React 19 UI in `desktop/src/`, Rust side in `desktop/src-tauri/` linking the `meeting` library) is a scaffold behind `FEATURE_DESKTOP_APP`. macOS + Chrome only, no server. User-facing overview: [README.md](README.md).
+Chrome MV3 extension (`extension/`, React 19 + Vite/CRXJS, strict TS) records a meeting tab plus mic; the Rust CLI and native-messaging host `meeting` (`crates/meeting/`) transcribes with Deepgram, summarises with `claude -p` (or the provider chosen in `[summary]`) and writes an Obsidian note. The desktop app (`desktop/`, Tauri 2: React 19 UI in `desktop/src/`, Rust side in `desktop/src-tauri/` linking the `meeting` library) is a scaffold behind `FEATURE_DESKTOP_APP`. macOS + Chrome only, no server. User-facing overview: [README.md](README.md).
 
 ## Read first
 
@@ -19,11 +19,11 @@ Rust tests need a real `ffmpeg` on `PATH`. The Rust gate also compiles `desktop/
 
 ## Rules
 
-- Never log or print the Deepgram key or transcript text (log: `~/Library/Logs/meeting-manager/meeting.log`).
+- Never log or print the Deepgram key, a summary server key or transcript text (log: `~/Library/Logs/meeting-manager/meeting.log`).
 - Never write to stdout from the tool outside CLI output: in `native-host` mode stdout is Chrome's message channel.
 - Subprocesses use absolute paths from config or constants; Chrome starts the host with a bare `PATH`.
 - Never change the `key` in `extension/manifest.config.ts`; it fixes the extension ID that `EXTENSION_ID` in `crates/meeting/src/install.rs` and the host manifest trust.
-- The transcript is untrusted input: `claude` runs with no tools and a JSON schema. Keep it that way.
+- The transcript is untrusted input: every summary provider runs with no tools and its reply is checked against the JSON schema. Keep it that way.
 - Rust: `anyhow` errors whose messages name the fix, dependencies injected as struct fields or fn pointers (no traits for tests), in-file `#[cfg(test)] mod tests`.
 - No new Rust crate or npm package without a PRD decision.
 - Extension: SW listeners at top level and state in `chrome.storage.session` (the SW sleeps); all state changes go through `serial()`; media APIs only in the offscreen document; colocated `*.test.ts(x)` and CSS modules.

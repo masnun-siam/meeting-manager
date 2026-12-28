@@ -283,6 +283,7 @@ mod tests {
             claude_path: "/claude".into(),
             extension_id: "ext".into(),
             meeting_path: None,
+            summary: Default::default(),
         };
         let jobs = JobStore {
             dir: dir.join("jobs"),

@@ -3,6 +3,7 @@
 //! `config.toml`.
 
 mod backfill;
+mod summary;
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,9 @@ use backfill::{BACKFILL_DONE, Progress, Running};
 /// D38: how long `meeting doctor` may take.
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a `meeting config` run that changes the summary provider may take.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The fix `meeting doctor` itself gives for its `meeting_path` check.
 const INSTALL: &str = "Run `meeting install`";
 
@@ -43,6 +47,9 @@ pub struct Admin {
     /// Runs `<exe> doctor` and returns its stdout; `Err` is a fixed reason, safe to log.
     pub doctor: fn(&Path, Duration) -> Result<String, &'static str>,
     pub doctor_timeout: Duration,
+    /// Runs `<exe> <args>` for the summary settings; `Err` is a reason, safe to log and show.
+    pub tool: fn(&Path, &[String], &str, Duration) -> Result<(), String>,
+    pub tool_timeout: Duration,
 }
 
 impl Admin {
@@ -52,6 +59,8 @@ impl Admin {
             trash: native::trash_with_system,
             doctor: run_doctor,
             doctor_timeout: DOCTOR_TIMEOUT,
+            tool: summary::run_tool,
+            tool_timeout: TOOL_TIMEOUT,
         }
     }
 }
@@ -115,6 +124,25 @@ pub(crate) async fn blocking<R: Runtime>(
 #[tauri::command(rename_all = "snake_case")]
 pub fn settings_info(app: State<'_, App>) -> Value {
     settings(&app.env)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn summary_settings(app: State<'_, App>) -> Value {
+    summary::settings(&app.env)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_summary_settings<R: Runtime>(
+    app: AppHandle<R>,
+    provider: String,
+    model: String,
+    base_url: String,
+    api_key: String,
+) -> Value {
+    blocking(app, move |state| {
+        summary::set(&state.env, &state.admin, provider, model, base_url, api_key)
+    })
+    .await
 }
 
 /// Starts a backfill only when the store opens and has no `backfill_done`. Anything else is
@@ -416,6 +444,7 @@ mod tests {
                 claude_path: "/usr/local/bin/claude".into(),
                 extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
                 meeting_path,
+                summary: Default::default(),
             };
             config
                 .save_to(&home.join(".config/meeting-manager/config.toml"))
@@ -554,6 +583,8 @@ mod tests {
             trash: record_trash,
             doctor: fake_doctor,
             doctor_timeout: Duration::from_secs(10),
+            tool: summary::run_tool,
+            tool_timeout: Duration::from_secs(15),
         }
     }
 
@@ -1371,6 +1402,8 @@ mod tests {
         );
         assert_eq!(admin.doctor as usize, run_doctor as *const () as usize);
         assert_eq!(admin.doctor_timeout, Duration::from_secs(10));
+        assert_eq!(admin.tool as usize, summary::run_tool as *const () as usize);
+        assert_eq!(admin.tool_timeout, Duration::from_secs(15));
     }
 
     /// An event whose attendees are Ana (accepted), Bo (declined) and Cy (no answer yet).

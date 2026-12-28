@@ -96,6 +96,18 @@ export function mockApi(overrides: Partial<Api> = {}): Api {
       vault_folder: 'Meetings',
       store: { ok: true as const },
     })),
+    summarySettings: vi.fn(async () => ({
+      ok: true as const,
+      provider: 'claude' as const,
+      model: null,
+      base_url: null,
+    })),
+    setSummarySettings: vi.fn(async () => ({
+      ok: true as const,
+      provider: 'claude' as const,
+      model: null,
+      base_url: null,
+    })),
     updateStatus: vi.fn(async () => ({
       ok: true as const,
       version: '0.1.0',

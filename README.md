@@ -101,7 +101,7 @@ No bot joins the call. No server. Everything runs on your machine.
 | Rust via rustup (the repo pins 1.99.1) | `rustc --version` | `curl https://sh.rustup.rs -sSf \| sh` |
 | Node.js 24+ | `node --version` | `brew install node` |
 | ffmpeg with libopus | `ffmpeg -hide_banner -encoders \| grep libopus` | `brew install ffmpeg` |
-| Claude Code, logged in | `claude auth status` | [claude.com/claude-code](https://claude.com/claude-code), then `claude auth login` |
+| Claude Code, logged in, or [another summary provider](#use-another-model-for-the-summary) | `claude auth status` | [claude.com/claude-code](https://claude.com/claude-code), then `claude auth login` |
 | Deepgram API key | | [console.deepgram.com](https://console.deepgram.com) (billed per audio minute) |
 | An Obsidian vault | the folder exists | Any folder works |
 
@@ -115,6 +115,18 @@ meeting install          # finds ffmpeg and claude, asks for your vault, registe
 meeting config set-key   # stores the Deepgram key in the macOS Keychain
 meeting doctor           # every check must show ✓
 ```
+
+#### Use another model for the summary
+
+Claude Code writes the summary unless you choose something else:
+
+```sh
+meeting config set-provider qwen        # or opencode, hermes
+meeting config set-provider openai --base-url http://localhost:11434/v1 --model <model>
+meeting config set-summary-key          # only if the server needs a key
+```
+
+`openai` is any server with an OpenAI-compatible API, hosted or on your own network. With Hermes, other programs on your Mac can read the transcript while the summary is written.
 
 ### 2. Install the Chrome extension
 
@@ -235,7 +247,7 @@ The host only accepts `<name>/recording.<ext>` under `recordings_dir`. Change it
 ## Privacy
 
 - Only the extracted **audio** goes to Deepgram.
-- Only the **transcript** goes to Anthropic, through your own Claude Code login. Claude runs with every tool disabled and treats the transcript as untrusted data.
+- Only the **transcript** (with the meeting context, if used) goes to what writes the summary: Anthropic, through your own Claude Code login, or the [provider you chose](#use-another-model-for-the-summary). It runs with every tool disabled and treats the transcript as untrusted data.
 - Secrets live only in the macOS Keychain. Logs never contain transcript text or calendar details.
 - Everything else, recordings, notes and the notes database, stays on your machine.
 

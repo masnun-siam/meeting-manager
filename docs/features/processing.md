@@ -1,6 +1,6 @@
 # Processing: recording to transcript and note
 
-Covers: crates/meeting/src/pipeline.rs, crates/meeting/src/store.rs (as the pipeline uses it), crates/meeting/src/plan.rs, crates/meeting/src/extract.rs, crates/meeting/src/join.rs, crates/meeting/src/deepgram.rs, crates/meeting/src/transcript.rs, crates/meeting/src/summarise.rs, crates/meeting/src/context.rs, crates/meeting/src/context_block.rs, crates/meeting/src/summary_md.rs, crates/meeting/src/vault.rs, crates/meeting/src/meta.rs, crates/meeting/src/jobs.rs, crates/meeting/src/lock.rs, crates/meeting/src/notify.rs
+Covers: crates/meeting/src/pipeline.rs, crates/meeting/src/store.rs (as the pipeline uses it), crates/meeting/src/plan.rs, crates/meeting/src/extract.rs, crates/meeting/src/join.rs, crates/meeting/src/deepgram.rs, crates/meeting/src/transcript.rs, crates/meeting/src/summarise.rs, crates/meeting/src/runners.rs, crates/meeting/src/context.rs, crates/meeting/src/context_block.rs, crates/meeting/src/summary_md.rs, crates/meeting/src/vault.rs, crates/meeting/src/meta.rs, crates/meeting/src/jobs.rs, crates/meeting/src/lock.rs, crates/meeting/src/notify.rs
 
 `meeting process <recording>` turns a recording (`webm`, `mp4`, `m4a`, `mov`, `mkv`, `mp3`, `wav` or `ogg`) into a transcript, a summary, and an Obsidian note. It runs in the foreground. It refuses any path that is not `<recordings_dir>/<name>/recording.<ext>` (or under `Archive/`) before writing a job, so a refused path leaves no Jobs-tab row; the refusal points to moving the file into its own folder or to `meeting import`. The native host starts it as a detached child ([native-messaging.md](native-messaging.md)); the recording itself comes from [recording.md](recording.md). Crate layout: [../tool.md](../tool.md).
 
@@ -11,11 +11,27 @@ Covers: crates/meeting/src/pipeline.rs, crates/meeting/src/store.rs (as the pipe
 | `ffmpeg` (local binary) | Extract audio | `ffmpeg_path` in `config.toml` |
 | Deepgram API (`/v1/listen`, model `nova-3`) | Transcription with speaker diarization | Key in Keychain, read through `secret::deepgram_key` |
 | Calendar iCal address (`GET`, no auth header; `calendar_fetch::fetch`) | Meeting context: the event a recording belongs to, fetched on every summary run (no cache) | Secret address in the Keychain (`secret::calendar_address`), read only for a `context.json` with a meeting ID; https only, https-only redirects (max 3), 20 s timeout, 50 MiB cap. Errors and logs name the kind only (`offline`, `timeout`, `http <status>`, `too large`, `not iCalendar`, `tls`, `redirect refused`, `not https`), never the address |
-| `claude` CLI (headless, `--model opus`, `--tools ""`, `--json-schema`, `--no-session-persistence`) | Structured summary; with a meeting context block it also reads the block, see [Context block](#context-block) | `claude_path` in `config.toml` |
+| `claude` CLI (headless, `--model opus`, `--tools ""`, `--json-schema`, `--no-session-persistence`), or the provider chosen in `[summary]`, see [Summary providers](#summary-providers) | Structured summary; with a meeting context block it also reads the block, see [Context block](#context-block) | `claude_path` in `config.toml` |
 | Obsidian vault (plain folder) | Final note | `vault_dir`, `vault_folder` (default `Meetings`) |
 | `osascript` | macOS notification | none |
 
 Setup of these keys and paths: [setup.md](setup.md).
+
+## Summary providers
+
+`summarise::Summariser` runs Claude Code itself and hands the others to `runners::run` (PRD `docs/prds/summary-providers.md`). None gets tools; every reply ends in the same `Summary` type and checks. The 15-minute limit applies to all.
+
+| `provider` | Run as | Transcript goes in by | Schema |
+|---|---|---|---|
+| `claude` (default) | `claude -p`, model `opus` unless set | stdin | `--json-schema` |
+| `openai` | `POST <base_url>/chat/completions`, not streamed, no redirects; Keychain key for that origin when stored | request body | `response_format`, dropped once on HTTP 400/422; also in the prompt |
+| `qwen` | `qwen --safe-mode --max-tool-calls 0`, every tool in `QWEN_TOOLS` excluded | stdin | `--json-schema` |
+| `opencode` | `opencode run --standalone` with a tool-less agent in `OPENCODE_CONFIG_CONTENT`; then `session delete` | stdin | in the prompt |
+| `hermes` | `hermes --toolsets context_engine --ignore-rules --oneshot`; then `sessions delete` | argument (visible in `ps`) | in the prompt |
+
+- The three CLIs run in an empty temp folder with `PATH` from `provider::command_path` (Qwen Code is a `node` script).
+- Errors and logs never quote a reply: serde's message is replaced and Qwen Code's "Output preview" is cut.
+- After upgrading a CLI, check that it still sends no tools: point it at a server that records requests.
 
 ## Flow
 
@@ -26,7 +42,7 @@ sequenceDiagram
     participant FS as files in the recording folder
     participant X as ffmpeg
     participant D as Deepgram
-    participant C as claude
+    participant C as claude (or the chosen provider)
     participant V as Vault
     M->>P: recording, retranscribe, language, job_id, continuing
     opt --continue (continue flag on)

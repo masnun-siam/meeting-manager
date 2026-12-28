@@ -1,14 +1,17 @@
 use std::borrow::Cow;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
 use crate::context_block::SEPARATOR;
+use crate::provider::Provider;
+use crate::runners;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +60,8 @@ pub struct SpeakerGuess {
 }
 
 impl Summary {
-    /// The limits serde cannot express; Claude enforces them too, this is the second check.
-    fn validate(&self) -> anyhow::Result<()> {
+    /// The limits serde cannot express; most providers enforce them too, this is the second check.
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         if self.title.chars().count() > 80 {
             bail!("title is over 80 characters");
         }
@@ -182,20 +185,53 @@ struct Envelope {
     structured_output: Option<serde_json::Value>,
 }
 
-/// Runs Claude Code headless with no tools on `transcript`, after the `context` block when there
-/// is one, and returns the validated summary.
-pub fn summarise(
+/// What runs a summary: the provider from the config, its key and its time limit.
+pub struct Summariser<'a> {
+    pub config: &'a Config,
+    /// The API key stored for a server's origin. Called only for the `openai` provider.
+    pub key: fn(&str) -> anyhow::Result<Option<String>>,
+    pub timeout: Duration,
+}
+
+impl Summariser<'_> {
+    /// The validated summary of `transcript`, read after the `context` block when there is one.
+    pub fn summarise(&self, transcript: &str, context: Option<&str>) -> anyhow::Result<Summary> {
+        let summary = &self.config.summary;
+        if summary.provider == Provider::Claude {
+            let model = summary.model.as_deref().unwrap_or(CLAUDE_MODEL);
+            let claude = &self.config.claude_path;
+            return run_claude(claude, model, transcript, context, self.timeout);
+        }
+        let input = input(transcript, context);
+        let prompt = system_prompt(context.is_some());
+        runners::run(summary, &prompt, &input, self.key, self.timeout)
+    }
+}
+
+const CLAUDE_MODEL: &str = "opus";
+
+fn input(transcript: &str, context: Option<&str>) -> String {
+    match context {
+        Some(block) => format!("{block}\n{SEPARATOR}\n{transcript}"),
+        None => transcript.to_owned(),
+    }
+}
+
+/// Runs Claude Code headless with no tools.
+fn run_claude(
     claude: &Path,
+    model: &str,
     transcript: &str,
     context: Option<&str>,
     timeout: Duration,
 ) -> anyhow::Result<Summary> {
     let started = Instant::now();
-    let mut child = Command::new(claude)
+    let mut command = Command::new(claude);
+    command
         .args([
             "-p",
             "--model",
-            "opus",
+            model,
             "--tools",
             "",
             "--output-format",
@@ -203,47 +239,17 @@ pub fn summarise(
         ])
         .args(["--json-schema", SCHEMA, "--no-session-persistence"])
         .arg("--system-prompt")
-        .arg(system_prompt(context.is_some()).as_ref())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow!(
-                "claude not found at {}; run `meeting doctor`",
-                claude.display()
-            ),
-            _ => anyhow!(e).context(format!("cannot start {}", claude.display())),
-        })?;
-
-    // Separate threads so a full pipe in either direction cannot deadlock.
-    let mut stdin = child.stdin.take().context("no stdin")?;
-    let input = match context {
-        Some(block) => format!("{block}\n{SEPARATOR}\n{transcript}"),
-        None => transcript.to_owned(),
-    };
-    thread::spawn(move || {
-        // Claude may exit before reading everything; its exit status says why.
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let stdout = read_to_string_in_thread(child.stdout.take().context("no stdout")?);
-    let stderr = read_to_string_in_thread(child.stderr.take().context("no stderr")?);
-
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        let elapsed = started.elapsed();
-        if elapsed >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            // Not joining the readers: a grandchild can keep the pipes open.
-            bail!("Claude timed out after {} min", timeout.as_secs() / 60);
-        }
-        thread::sleep(POLL.min(timeout - elapsed));
-    };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+        .arg(system_prompt(context.is_some()).as_ref());
+    let Finished {
+        status,
+        stdout,
+        stderr,
+    } = run_child(
+        command,
+        Provider::Claude,
+        input(transcript, context),
+        timeout,
+    )?;
 
     let envelope = serde_json::from_str::<Envelope>(&stdout).ok();
     tracing::info!(
@@ -281,6 +287,73 @@ pub fn summarise(
     Ok(summary)
 }
 
+/// A subprocess that ended by itself.
+pub(crate) struct Finished {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs `command` with `input` on stdin, killing it after `timeout`.
+pub(crate) fn run_child(
+    mut command: Command,
+    provider: Provider,
+    input: String,
+    timeout: Duration,
+) -> anyhow::Result<Finished> {
+    let started = Instant::now();
+    let program = Path::new(command.get_program()).to_path_buf();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => anyhow!(
+                "{} not found at {}; run `meeting doctor`",
+                provider.name(),
+                program.display()
+            ),
+            ErrorKind::ArgumentListTooLong => anyhow!(
+                "the transcript is too long for {}; choose another provider with `meeting config set-provider`",
+                provider.label()
+            ),
+            _ => anyhow!(e).context(format!("cannot start {}", program.display())),
+        })?;
+
+    // Separate threads so a full pipe in either direction cannot deadlock.
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    thread::spawn(move || {
+        // The child may exit before reading everything; its exit status says why.
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let stdout = read_to_string_in_thread(child.stdout.take().context("no stdout")?);
+    let stderr = read_to_string_in_thread(child.stderr.take().context("no stderr")?);
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            // Not joining the readers: a grandchild can keep the pipes open.
+            bail!(
+                "{} timed out after {} min",
+                provider.label(),
+                timeout.as_secs() / 60
+            );
+        }
+        thread::sleep(POLL.min(timeout - elapsed));
+    };
+    Ok(Finished {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 fn read_to_string_in_thread(mut r: impl Read + Send + 'static) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -289,7 +362,7 @@ fn read_to_string_in_thread(mut r: impl Read + Send + 'static) -> thread::JoinHa
     })
 }
 
-fn first_line(s: &str) -> String {
+pub(crate) fn first_line(s: &str) -> String {
     s.lines()
         .next()
         .unwrap_or_default()
@@ -304,6 +377,15 @@ mod tests {
     use super::*;
     use crate::test_support::{VALID, envelope, stub, temp};
     use std::fs;
+
+    fn summarise(
+        claude: &Path,
+        transcript: &str,
+        context: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<Summary> {
+        run_claude(claude, CLAUDE_MODEL, transcript, context, timeout)
+    }
 
     fn run_with_output(name: &str, stdout: &str) -> anyhow::Result<Summary> {
         let dir = temp(name);

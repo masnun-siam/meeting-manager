@@ -170,6 +170,11 @@ export type SettingsInfo = {
 };
 export type SettingsInfoError = 'not_configured';
 
+export type SummaryProvider = 'claude' | 'openai' | 'qwen' | 'opencode' | 'hermes';
+export type SummarySettings = { provider: SummaryProvider; model: string | null; base_url: string | null };
+export type SummarySettingsError = 'not_configured';
+export type SetSummarySettingsError = 'not_configured' | 'refused' | 'key_failed';
+
 export type UpdateState = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing';
 export type UpdateStatus = {
   version: string;
@@ -248,6 +253,14 @@ export const health = () => call<{ checks: HealthCheck[] }>('health');
 export const noteArchive = (req: { id: number }) => call<object, NoteArchiveError>('note_archive', req);
 export const noteTrash = (req: { id: number }) => call<object, NoteTrashError>('note_trash', req);
 export const settingsInfo = () => call<SettingsInfo, SettingsInfoError>('settings_info');
+
+export const summarySettings = () => call<SummarySettings, SummarySettingsError>('summary_settings');
+export const setSummarySettings = (req: {
+  provider: SummaryProvider;
+  model: string;
+  base_url: string;
+  api_key: string;
+}) => call<SummarySettings, SetSummarySettingsError>('set_summary_settings', req);
 
 export const updateStatus = () => call<UpdateStatus>('update_status');
 export const updateCheck = () => call<{ started: true }>('update_check');

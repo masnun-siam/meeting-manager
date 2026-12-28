@@ -11,7 +11,7 @@ Set up Meeting Manager on macOS with Google Chrome. For the shortest path to a f
 | Rust 1.87+ | `rustc --version` | `curl https://sh.rustup.rs -sSf \| sh` |
 | Node.js 24+ | `node --version` | nodejs.org or `brew install node` |
 | ffmpeg with libopus | `ffmpeg -hide_banner -encoders \| grep libopus` | `brew install ffmpeg` |
-| Claude Code, logged in | `claude auth status` | Install Claude Code, then `claude auth login` |
+| Claude Code, logged in (or [another summary provider](../features/setup.md#summary-provider-meeting-config-set-provider)) | `claude auth status` | Install Claude Code, then `claude auth login` |
 | Deepgram API key | — | console.deepgram.com (Nova-3 pre-recorded is billed per audio minute) |
 | Obsidian vault | the folder exists | Any existing folder works |
 

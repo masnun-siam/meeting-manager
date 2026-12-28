@@ -9,7 +9,7 @@ Covers: Cargo.toml, Cargo.lock, crates/meeting/Cargo.toml, extension/package.jso
 | macOS | Keychain (`keyring` apple-native), Chrome native-host path under `~/Library`, logs under `~/Library/Logs` |
 | Rust ≥ 1.87, edition 2024 | `crates/meeting`, `desktop/src-tauri` |
 | `ffmpeg` on `PATH` | `meeting install` requires it; `extract.rs` and `pipeline.rs` tests run the real binary on `tests/fixtures/short.webm` |
-| `claude` (Claude Code) on `PATH` | `meeting install` requires it; summaries shell out to it |
+| `claude` (Claude Code) on `PATH` | The default summary provider; not needed with [another one](features/setup.md#summary-provider-meeting-config-set-provider) |
 | Node ≥ 24 | `extension/` and `desktop/` (`engines` in `package.json`) |
 | macOS ≥ 14.4, Apple silicon | Running the desktop app (`minimumSystemVersion` in `desktop/src-tauri/tauri.conf.json`) |
 | Chrome ≥ 116 | `minimum_chrome_version` in `extension/manifest.config.ts` |

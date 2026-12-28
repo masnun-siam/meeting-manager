@@ -66,6 +66,7 @@ pub struct Host {
     pub open: fn(&Path) -> io::Result<()>,
     pub trash: fn(&Path) -> io::Result<()>,
     pub key: fn() -> anyhow::Result<String>,
+    pub summary_key: fn(&str) -> anyhow::Result<Option<String>>,
     pub manifest: PathBuf,
     /// The notes database; opened only when `desktop` is on.
     pub store_path: PathBuf,
@@ -222,6 +223,7 @@ fn dispatch(host: &Host, origin: Option<&str>, bytes: &[u8]) -> anyhow::Result<V
         Request::Health => Ok(json!({"ok": true, "checks": doctor::checks(&doctor::Env {
             config: &host.config,
             key: host.key,
+            summary_key: host.summary_key,
             manifest: host.manifest.clone(),
             exe: host.exe.clone(),
             context: host.context,
@@ -482,6 +484,7 @@ mod tests {
             claude_path: "/claude".into(),
             extension_id: "ext".into(),
             meeting_path: None,
+            summary: Default::default(),
         }
     }
 
@@ -500,6 +503,7 @@ mod tests {
             context: true,
             desktop: false,
             continue_recording: true,
+            summary_key: |_| Ok(None),
             calendar: || Ok(None),
             fetch: |_| panic!("no calendar is stored"),
         }

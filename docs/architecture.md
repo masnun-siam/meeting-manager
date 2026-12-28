@@ -2,7 +2,7 @@
 
 Covers: Cargo.toml, crates/meeting/, extension/, desktop/, .github/workflows/
 
-A Chrome extension records a meeting tab plus the mic; a local Rust CLI (`meeting`) transcribes it with Deepgram, summarises it with headless Claude Code and writes a note into an Obsidian vault. macOS only. No server: everything runs on the user's machine.
+A Chrome extension records a meeting tab plus the mic; a local Rust CLI (`meeting`) transcribes it with Deepgram, summarises it with headless Claude Code (or another [provider](features/processing.md#summary-providers)) and writes a note into an Obsidian vault. macOS only. No server: everything runs on the user's machine.
 
 ## Components
 
@@ -26,7 +26,7 @@ flowchart LR
   PR --> J
   PR --> FF[ffmpeg]
   PR --> DG[Deepgram API]
-  PR --> CL[claude CLI]
+  PR --> CL[claude CLI, another CLI or an OpenAI-compatible server]
   PR --> V[(Obsidian vault note)]
   PR --> N[osascript notification]
   DL --> PR
@@ -46,7 +46,7 @@ flowchart LR
 | `chrome.storage.session` / `.local`, OPFS `recordings/` | Extension | [extension.md](extension.md#state-storage) |
 | Recording and side files in the recording's folder (`meta.json`, `transcript.md`, `summary.md`, …) | Tool | [features/processing.md](features/processing.md#files) |
 | Job files under `~/Library/Application Support/meeting-manager/jobs/` | Tool | [features/processing.md](features/processing.md#job-lifecycle) |
-| `~/.config/meeting-manager/config.toml`, Keychain items (Deepgram key; calendar address, flag on), Chrome host manifest | Tool | [features/setup.md](features/setup.md) |
+| `~/.config/meeting-manager/config.toml`, Keychain items (Deepgram key; summary server keys; calendar address, flag on), Chrome host manifest | Tool | [features/setup.md](features/setup.md) |
 | Vault note | Tool | [features/processing.md](features/processing.md#files) |
 | Log `~/Library/Logs/meeting-manager/meeting.log` | Tool | [tool.md](tool.md#gotchas) |
 
@@ -77,4 +77,4 @@ Details per stage: [features/recording.md](features/recording.md) → [features/
 
 - **Pinned extension ID.** The `key` in `extension/manifest.config.ts` fixes the ID that `EXTENSION_ID` in `crates/meeting/src/install.rs` trusts. Changing one breaks the host handshake.
 - **Shared wire types.** `extension/src/shared/native.ts` mirrors the Rust request and job types in `native.rs` and `jobs.rs` by hand; change both sides together.
-- **No secrets in files or logs.** The Deepgram key and the calendar address live only in the Keychain; transcript text, the address and calendar or meeting values are never logged.
+- **No secrets in files or logs.** The Deepgram key, the summary server keys and the calendar address live only in the Keychain; transcript text, the address and calendar or meeting values are never logged.

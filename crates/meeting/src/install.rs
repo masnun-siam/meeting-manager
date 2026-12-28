@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 
 use crate::config::Config;
+use crate::provider::Provider;
 use crate::{doctor, jobs};
 
 /// The extension's fixed ID, set by the `key` in its manifest and pinned in
@@ -15,7 +16,7 @@ pub const EXTENSION_ID: &str = "obbaikcmcdooakogedoiiflflbbhpgdh";
 
 /// The first executable `name` on `path_var`, as found: symlinks are not resolved,
 /// because `~/.local/bin/claude` points at a versioned binary the updater replaces.
-fn find_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path_var)
         .map(|dir| dir.join(name))
         .find(|p| {
@@ -64,7 +65,10 @@ pub fn install(
     let existing = Config::load_from(&config_path).ok();
 
     let ffmpeg_path = require_tool("ffmpeg", path_var, "install it with `brew install ffmpeg`")?;
-    let claude_path = require_tool("claude", path_var, "install Claude Code")?;
+    // Not required: another program or server can write the summary.
+    let claude_path = find_on_path("claude", path_var)
+        .or_else(|| existing.as_ref().map(|c| c.claude_path.clone()))
+        .unwrap_or_default();
     // Only a desktop build writes the path; any other build carries an existing one over.
     let meeting_path = if desktop {
         Some(
@@ -74,6 +78,11 @@ pub fn install(
     } else {
         existing.as_ref().and_then(|c| c.meeting_path.clone())
     };
+
+    let summary = existing
+        .as_ref()
+        .map(|c| c.summary.clone())
+        .unwrap_or_default();
 
     let default_vault = existing
         .as_ref()
@@ -108,10 +117,22 @@ pub fn install(
         claude_path,
         extension_id: EXTENSION_ID.into(),
         meeting_path,
+        summary,
     };
     config.save_to(&config_path)?;
 
-    if !doctor::claude_logged_in(&config.claude_path) {
+    if config.summary.provider != Provider::Claude {
+        writeln!(
+            out,
+            "Summaries are written by {}; change it with `meeting config set-provider`.",
+            config.summary.provider.name()
+        )?;
+    } else if !config.claude_path.is_file() {
+        writeln!(
+            out,
+            "claude not found on PATH: install Claude Code and run `meeting install` again, or choose what writes the summaries with `meeting config set-provider`"
+        )?;
+    } else if !doctor::claude_logged_in(&config.claude_path) {
         writeln!(out, "claude is not logged in: run `claude auth login`")?;
     }
     writeln!(
@@ -215,6 +236,7 @@ mod tests {
                 claude_path: e.bin.join("claude"),
                 extension_id: EXTENSION_ID.into(),
                 meeting_path: None,
+                summary: Default::default(),
             }
         );
         assert_eq!(Config::load_from(&config_path).unwrap(), config);
@@ -386,6 +408,35 @@ mod tests {
         assert!(out.contains("claude is not logged in: run `claude auth login`"));
         assert!(files(&e).0.exists());
         fs::remove_dir_all(&e.root).unwrap();
+    }
+
+    #[test]
+    fn missing_claude_still_installs_and_names_both_ways_out() {
+        let e = env("no-claude", "{}");
+        fs::remove_file(e.bin.join("claude")).unwrap();
+        let (r, out) = run(&e, &format!("{}\n\n", e.vault.display()));
+        assert_eq!(r.unwrap().claude_path, PathBuf::new());
+        assert!(out.contains("claude not found on PATH"), "{out}");
+        assert!(out.contains("meeting config set-provider"), "{out}");
+        fs::remove_dir_all(&e.root).unwrap();
+    }
+
+    #[test]
+    fn a_second_install_keeps_the_summary_provider_and_skips_the_claude_login() {
+        let e = env("keep-provider", r#"{"loggedIn": false}"#);
+        let answers = format!("{}\n\n", e.vault.display());
+        run(&e, &answers).0.unwrap();
+        let config_path = files(&e).0;
+        let mut seeded = fs::read_to_string(&config_path).unwrap();
+        seeded.push_str("\n[summary]\nprovider = \"qwen\"\ncommand = \"/q/qwen\"\n");
+        fs::write(&config_path, &seeded).unwrap();
+        let (r, out) = run(&e, "\n\n");
+        let text = fs::read_to_string(&config_path).unwrap();
+        fs::remove_dir_all(&e.root).unwrap();
+        assert_eq!(r.unwrap().summary.provider, Provider::Qwen);
+        assert_eq!(text, seeded);
+        assert!(!out.contains("claude"), "{out}");
+        assert!(out.contains("written by qwen"), "{out}");
     }
 
     #[test]

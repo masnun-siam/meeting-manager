@@ -39,13 +39,15 @@ Defined in `crates/meeting/src/main.rs` (`Cli`, `Command`, `run`).
 | `deepgram.rs` | Deepgram HTTP client with retries | `Deepgram`, `Deepgram::transcribe` |
 | `calendar_fetch.rs` | Download the secret iCalendar address under `Policy` (https only, ≤3 https redirects, 20 s, 50 MiB); errors are kinds only, never the address. Used by `set-calendar` and the `calendar` doctor check through `main::fetch_calendar`, and by `pipeline` with `Pipeline.calendar_policy` | `fetch`, `Policy`, `Policy::REAL`, `FetchError` |
 | `transcript.rs` | Parse Deepgram JSON, render `transcript.md`; `utterance_lines` gives the store's copy (no header) | `parse`, `render`, `has_speech`, `utterance_lines`, `hh_mm_ss`, `Transcript`, `Utterance` |
-| `summarise.rs` | Run headless `claude` (optionally after a context block), validate structured output | `summarise`, `Summary`, `SCHEMA`, `SYSTEM_PROMPT` |
+| `summarise.rs` | Run the configured provider: headless `claude` here (optionally after a context block), others through `runners`; validate structured output; `run_child` runs a CLI with stdin and a time limit | `Summariser`, `Summary`, `SCHEMA`, `SYSTEM_PROMPT` |
+| `runners.rs` | The other summary providers (Qwen Code, OpenCode, Hermes, OpenAI-compatible server) without tools, reply parsing, and the server probe `doctor` uses | `run`, `probe` (crate-private) |
+| `provider.rs` | The `[summary]` settings: provider names, server address rules, finding and checking a CLI, `set-provider` | `Provider`, `SummaryConfig`, `BaseUrl`, `choose`, `set_provider`, `command_path`, `command_runs` |
 | `summary_md.rs` | Render `Summary` to Markdown; `body_without_title` is the store's `body_md` | `render`, `speaker_names`, `body_without_title` |
 | `vault.rs` | Write the Obsidian note: from a run (`write_note`) or from a store row after an app edit (`rewrite_from_row`, which copies the note's `meeting_title`, `attendees` and `calendar` lines); `compose_body` joins title, body and "My notes" | `write_note`, `Note`, `compose_body`, `rewrite_from_row`, `find_existing`, `repoint_note`, `note_people` |
 | `notify.rs` | macOS notification via `osascript` | `notify`, `message`, `Outcome` |
 | `logging.rs` | File logger init | `init` |
 | `config.rs` | `config.toml` load/save, `home()`, `check_recording` (the foldered-recording path rule), `check_recording_folder` (the same rule for an absent file in an existing folder), `check_part` (a continued `recording-part-N.<ext>` to its recording), `RECORDING_EXTENSIONS` | `Config`, `home`, `check_recording`, `check_recording_folder`, `check_part`, `RECORDING_EXTENSIONS` |
-| `secret.rs` | Keychain access for the Deepgram key and the calendar address; `meeting config set-calendar` logic | `deepgram_key`, `set_key`, `calendar_address`, `set_calendar`, `read_hidden` |
+| `secret.rs` | Keychain access for the Deepgram key, the summary server's key (one per origin) and the calendar address; `meeting config set-calendar` logic | `deepgram_key`, `set_key`, `calendar_address`, `set_calendar`, `summary_key`, `set_summary_key`, `read_hidden` |
 | `spawn.rs` | Start `meeting process` detached (own process group, null stdio) from an absolute path, and the rule for a usable tool path (absolute, executable regular file). Used by `native` and the `meeting_path` doctor check; the desktop app will call both. `continue_detached` has the same shape and adds `--continue` | `process_detached`, `continue_detached`, `check_tool` |
 | `store.rs` | The desktop app's notes database (`notes.sqlite`: SQLite, WAL, FTS5 search): open and migrate by `PRAGMA user_version`, one row per recording, the rerun merge that keeps edits, the edit rules, search, attendees, the "recording deleted" mark and the "used before" names. Called by `pipeline` and by `folders` (through `native`) in a desktop build; see [Notes store](#notes-store) | `Store` (incl. `set_recording_deleted`, `deleted_paths`, `without_attendees`, `fill_attendees`, `used_before`), `Row`, `ListRow`, `RunStart`, `RunResult`, `Edit`, `EditError`, `OpenError`, `ATTENDEES_FILLED`, `error_kind`, `shown_name`, `default_path` |
 | `install.rs` | `meeting install` | `install` |
@@ -73,7 +75,10 @@ flowchart TD
     folders --> store & vault & meta & jobs & lock & config
     secret --> calendar_fetch & ical
     context --> summarise
-    summarise --> context_block
+    summarise --> context_block & config & provider & runners
+    runners --> provider & summarise & config & jobs
+    config --> provider
+    provider --> install & config
     context_block --> context & calendar & transcript
     install --> doctor & jobs & config
     summary_md --> summarise
@@ -83,14 +88,14 @@ flowchart TD
     jobs --> config
     logging --> config
     vault --> calendar & context
-    doctor --> config & calendar_fetch & ical & spawn
+    doctor --> config & calendar_fetch & ical & spawn & provider & runners
 ```
 
 - `main.rs` is the only place that builds dependencies (`Config::load()`, `JobStore::default_dir()`, `secret::deepgram_key`, `secret::calendar_address`, `Policy::REAL`, `context_enabled()`, `desktop_enabled()`) and passes them in.
 - `calendar_fetch` imports no `crate::` module.
 - Stage modules (`extract`, `deepgram`, `transcript`, `summarise`, `summary_md`, `vault`) do not import each other, except `summary_md` using types from `summarise`. `pipeline.rs` is the only caller of all of them.
 - `ical` imports nothing from the crate; `calendar` imports only `ical`; `pipeline` calls `pick`, and `context_block` and `vault` read its types.
-- `summarise` imports only `context_block::SEPARATOR`; `context_block` reads types from `context` and `calendar` and the clock format from `transcript`.
+- `summarise` imports `context_block::SEPARATOR`, the config and `runners`, which calls back for `run_child` and the schema; `context_block` reads types from `context` and `calendar` and the clock format from `transcript`.
 - `store` imports only `jobs::now_utc` and `crate::Language`.
 - `spawn` imports only `crate::Language`. `folders` holds every Archive and Trash rule; `native` only maps a job id to its recording and a `Refusal` to a reply.
 - `jobs::write_atomic` is the shared atomic-write helper (also used by `meta`, `pipeline`).
@@ -99,7 +104,7 @@ flowchart TD
 
 - Errors: `anyhow::Result` everywhere, no custom error types, except `calendar_fetch::FetchError` and `ical::Error` (fixed kinds with no address or input text, so neither reaches the log) and `store::OpenError` / `store::EditError` (states a caller must tell apart). Context via `.with_context(|| format!("cannot ... {}", path.display()))`. Messages that the user can act on name the fix (`run \`meeting doctor\``, `run \`meeting config set-key\``). `main` logs the error with `{e:#}` and returns it.
 - Dependency injection by struct fields and fn pointers, not traits: `Pipeline.key: fn() -> Result<String>`, `Pipeline.calendar: fn() -> Result<Option<String>>`, `Pipeline.calendar_policy`, `Deepgram { base_url, retry_delays }`, `native::Host { open, key, ... }`, `doctor::Env`. Tests swap the fields.
-- Subprocesses (`ffmpeg`, `claude`, `osascript`, `ps`, `kill`) use absolute paths from config or constants, because Chrome starts the host with a bare `PATH`.
+- Subprocesses (`ffmpeg`, `claude`, the other summary CLIs, `osascript`, `ps`, `kill`) use absolute paths from config or constants, because Chrome starts the host with a bare `PATH`.
 - Writes that readers may see use write-to-`.tmp`-then-rename (`write_atomic`, `extract` uses `.part`, `vault::write_note` uses a dotted `.tmp`). `config.rs` `save_to` writes directly.
 - Feature flags: `FEATURE_MEETING_CONTEXT` (`context_enabled`), `FEATURE_DESKTOP_APP` (`desktop_enabled`) and `FEATURE_CONTINUE_RECORDING` (`continue_enabled`) are read once at build time in `main.rs`, all through `flag_gate` (on only for `1`), and passed to the library as plain `bool` fields (`context`, `desktop`, `continue_recording`) or arguments (`install::install`'s `desktop`). The library reads no flag itself. With `desktop` off, `install` writes no `meeting_path`, `doctor` has no `meeting_path` check and the native host opens no store.
 - Logging: `tracing` macros, file only, via `logging::init()`. See Gotchas.
